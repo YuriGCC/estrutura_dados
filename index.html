@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulador Avançado de Grafos - QA & Processos</title>
+    <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0; padding: 20px;
+            background-color: #1e1e2f; color: #fff;
+            display: flex; gap: 20px; height: 100vh; box-sizing: border-box;
+        }
+        .painel {
+            background: #2a2a40; padding: 20px;
+            border-radius: 10px; box-shadow: 0 8px 15px rgba(0,0,0,0.3);
+            display: flex; flex-direction: column;
+        }
+        #grafo-container {
+            flex: 2; height: 100%; border: 2px solid #3f3f5a;
+            border-radius: 8px; background-color: #fcfcfc;
+        }
+        #side-panel { flex: 1; gap: 15px; }
+        
+        /* Estilos do Painel de Controle */
+        .controle-grupo {
+            background: #363653; padding: 15px; border-radius: 8px;
+            border-left: 4px solid #4af626; margin-bottom: 15px;
+        }
+        .controle-grupo label { display: block; font-weight: bold; margin-bottom: 8px; font-size: 0.9rem;}
+        input[type=range] { width: 100%; cursor: pointer; }
+        
+        button {
+            background: #4af626; color: #1e1e2f; border: none;
+            padding: 10px; font-weight: bold; border-radius: 5px; cursor: pointer;
+            transition: 0.3s; width: 100%; font-size: 1rem; margin-bottom: 10px;
+        }
+        button:hover { filter: brightness(0.9); }
+        
+        #btn-critico { background: #ff4d4d; color: #fff; }
+        #btn-critico:hover { background: #cc0000; }
+        
+        /* Estilos do Log */
+        .log-box {
+            flex: 1; overflow-y: auto; background: #0f0f16;
+            color: #4af626; padding: 15px; border-radius: 5px;
+            font-family: 'Courier New', monospace; font-size: 0.85rem;
+            border: 1px solid #4af626; margin-top: 10px;
+        }
+        h2 { margin-top: 0; font-size: 1.2rem; border-bottom: 1px solid #4af626; padding-bottom: 5px;}
+    </style>
+</head>
+<body>
+
+    <div id="grafo-container" class="painel"></div>
+
+    <div id="side-panel" class="painel">
+        <h2>Painel de Parâmetros</h2>
+        
+        <div class="controle-grupo">
+            <label for="speed-slider">Velocidade do Processo (SLA): <span id="speed-val">2.0s</span></label>
+            <input type="range" id="speed-slider" min="500" max="5000" step="100" value="2000" dir="rtl">
+            <small style="color: #aaa; font-size: 0.7rem;">(Esquerda: Lento / Direita: Rápido)</small>
+        </div>
+
+        <div class="controle-grupo">
+            <label for="gargalo-slider">Risco de Gargalo (Atrasos): <span id="gargalo-val">30%</span></label>
+            <input type="range" id="gargalo-slider" min="0" max="100" value="30">
+        </div>
+
+        <button id="btn-pause">Pausar Simulação</button>
+        <button id="btn-critico">🎯 Destacar Caminho Crítico</button>
+
+        <h2 style="margin-top: 15px;">Monitor de Eventos</h2>
+        <div class="log-box" id="terminal"></div>
+    </div>
+
+<script>
+    // ==========================================
+    // 1. ESTRUTURA DE DADOS E ALGORITMOS
+    // ==========================================
+    class Documento {
+        constructor(id, nome) {
+            this.id = id; this.nome = nome;
+            this.status = "Pendente"; 
+        }
+    }
+
+    class Vertice {
+        constructor(documento) {
+            this.documento = documento;
+            this.adjacentes = new Map();
+        }
+        adicionarVizinho(vizinho, peso) {
+            this.adjacentes.set(vizinho, peso);
+        }
+    }
+
+    class Grafo {
+        constructor() { this.vertices = new Map(); }
+        
+        adicionarVertice(documento) {
+            if (!this.vertices.has(documento.id)) {
+                this.vertices.set(documento.id, new Vertice(documento));
+            }
+        }
+        
+        adicionarAresta(idOrigem, idDestino, peso) {
+            const origem = this.vertices.get(idOrigem);
+            const destino = this.vertices.get(idDestino);
+            if (origem && destino) origem.adicionarVizinho(destino, peso);
+        }
+
+        // --- ALGORITMO: Ordenação Topológica ---
+        ordenacaoTopologica() {
+            let inDegree = new Map();
+            for (let id of this.vertices.keys()) inDegree.set(id, 0);
+
+            for (let vertice of this.vertices.values()) {
+                for (let vizinho of vertice.adjacentes.keys()) {
+                    let idVizinho = vizinho.documento.id;
+                    inDegree.set(idVizinho, inDegree.get(idVizinho) + 1);
+                }
+            }
+
+            let fila = [];
+            for (let [id, grau] of inDegree) {
+                if (grau === 0) fila.push(id);
+            }
+
+            let ordem = [];
+            while (fila.length > 0) {
+                let atual = fila.shift();
+                ordem.push(atual);
+
+                let vertice = this.vertices.get(atual);
+                for (let vizinho of vertice.adjacentes.keys()) {
+                    let idVizinho = vizinho.documento.id;
+                    inDegree.set(idVizinho, inDegree.get(idVizinho) - 1);
+                    if (inDegree.get(idVizinho) === 0) fila.push(idVizinho);
+                }
+            }
+            return ordem;
+        }
+
+        // --- ALGORITMO: Caminho Crítico (O(V + E)) ---
+        encontrarCaminhoCritico(idInicio) {
+            const ordem = this.ordenacaoTopologica();
+            const distancias = new Map();
+            const predecessores = new Map();
+
+            for (let id of this.vertices.keys()) {
+                distancias.set(id, -Infinity);
+                predecessores.set(id, null);
+            }
+            distancias.set(idInicio, 0);
+
+            for (let u of ordem) {
+                if (distancias.get(u) !== -Infinity) {
+                    let vertice = this.vertices.get(u);
+                    for (let [vizinho, peso] of vertice.adjacentes) {
+                        let v = vizinho.documento.id;
+                        if (distancias.get(u) + peso > distancias.get(v)) {
+                            distancias.set(v, distancias.get(u) + peso);
+                            predecessores.set(v, u);
+                        }
+                    }
+                }
+            }
+
+            let tempoTotal = -Infinity;
+            let idFinal = null;
+            for (let [id, dist] of distancias) {
+                if (dist > tempoTotal) {
+                    tempoTotal = dist;
+                    idFinal = id;
+                }
+            }
+
+            let caminho = [];
+            let atual = idFinal;
+            while (atual !== null) {
+                caminho.unshift(atual);
+                atual = predecessores.get(atual);
+            }
+
+            return { caminhoCritico: caminho, tempoTotal: tempoTotal };
+        }
+    }
+
+    // ==========================================
+    // 2. INICIALIZAÇÃO
+    // ==========================================
+    const meuGrafo = new Grafo();
+
+    const docs = [
+        new Documento("lead", "1. Lead CRM"),
+        new Documento("docs", "2. Documentos Pessoais"),
+        new Documento("risco", "3. Análise de Risco"),
+        new Documento("prop", "4. Proposta Comercial"),
+        new Documento("contrato", "5. Contrato Final"),
+        new Documento("pag", "6. Aprovação Pagamento"),
+        new Documento("nota", "7. Nota Fiscal")
+    ];
+    docs.forEach(d => meuGrafo.adicionarVertice(d));
+
+    meuGrafo.adicionarAresta("lead", "risco", 12);
+    meuGrafo.adicionarAresta("docs", "risco", 24); 
+    meuGrafo.adicionarAresta("risco", "prop", 8);
+    meuGrafo.adicionarAresta("prop", "contrato", 48);
+    meuGrafo.adicionarAresta("risco", "contrato", 12);
+    meuGrafo.adicionarAresta("docs", "contrato", 72); 
+    meuGrafo.adicionarAresta("contrato", "pag", 24);
+    meuGrafo.adicionarAresta("contrato", "nota", 4);
+    meuGrafo.adicionarAresta("pag", "nota", 2);
+
+    // ==========================================
+    // 3. RENDERIZAÇÃO VIS.JS
+    // ==========================================
+    const nodes = new vis.DataSet();
+    const edges = new vis.DataSet();
+
+    function getCorStatus(status) {
+        if (status === "Pendente") return { background: '#ff4d4d', border: '#cc0000' };
+        if (status === "Em Andamento") return { background: '#ffb84d', border: '#e68a00' };
+        return { background: '#4af626', border: '#00cc00' }; 
+    }
+
+    function renderizarGrafoInicial() {
+        nodes.clear(); edges.clear();
+        for (let [id, vertice] of meuGrafo.vertices) {
+            nodes.add({
+                id: id, label: `${vertice.documento.nome}\n(${vertice.documento.status})`,
+                shape: 'box', color: getCorStatus(vertice.documento.status),
+                font: { color: '#000', size: 14, multi: true, face: 'Tahoma' },
+                borderWidth: 1, shadow: false
+            });
+
+            for (let [vizinho, peso] of vertice.adjacentes) {
+                edges.add({
+                    id: `${id}-${vizinho.documento.id}`,
+                    from: id, to: vizinho.documento.id,
+                    label: `${peso}h`, arrows: 'to',
+                    font: { align: 'top', color: '#333' }, width: 2,
+                    color: { color: '#848484' }
+                });
+            }
+        }
+    }
+
+    renderizarGrafoInicial();
+
+    const container = document.getElementById('grafo-container');
+    const options = {
+        layout: { hierarchical: { direction: 'LR', sortMethod: 'directed', levelSeparation: 200 } },
+        physics: false
+    };
+    new vis.Network(container, { nodes, edges }, options);
+
+    // ==========================================
+    // 4. LÓGICA DE CONTROLES E SIMULAÇÃO
+    // ==========================================
+    const terminal = document.getElementById('terminal');
+    const speedSlider = document.getElementById('speed-slider');
+    const gargaloSlider = document.getElementById('gargalo-slider');
+    const btnPause = document.getElementById('btn-pause');
+    const btnCritico = document.getElementById('btn-critico');
+
+    let isRunning = true;
+    
+    speedSlider.oninput = function() { document.getElementById('speed-val').innerText = (this.value / 1000).toFixed(1) + 's'; }
+    gargaloSlider.oninput = function() { document.getElementById('gargalo-val').innerText = this.value + '%'; }
+
+    btnPause.onclick = () => {
+        isRunning = !isRunning;
+        btnPause.innerText = isRunning ? "Pausar Simulação" : "▶ Retomar Simulação";
+        btnPause.style.background = isRunning ? "#4af626" : "#ffb84d";
+        if (isRunning) {
+            removerDestaques(); // Limpa a tela ao retomar
+            loopSimulacao();
+        }
+    };
+
+    function log(mensagem, destaque = false, info = false) {
+        const p = document.createElement('div');
+        p.innerText = `[${new Date().toLocaleTimeString()}] ${mensagem}`;
+        if (destaque) p.style.color = "#ff4d4d";
+        if (info) p.style.color = "#4db8ff";
+        terminal.prepend(p);
+    }
+
+    function removerDestaques() {
+        nodes.forEach(node => {
+            let statusColor = getCorStatus(meuGrafo.vertices.get(node.id).documento.status);
+            nodes.update({ id: node.id, borderWidth: 1, shadow: false, color: statusColor });
+        });
+        edges.forEach(edge => {
+            edges.update({ id: edge.id, width: edge.label.replace('h','') > 60 ? 5 : 2, color: { color: edge.label.replace('h','') > 60 ? '#ff4d4d' : '#848484' } });
+        });
+    }
+
+    // --- AÇÃO: Destacar Caminho Crítico ---
+    btnCritico.onclick = () => {
+        if (isRunning) btnPause.click(); // Pausa a simulação para analisar
+        
+        removerDestaques(); // Reseta estilos visuais
+
+        // Assume o nó inicial para cálculo baseando-se nos documentos que têm in-degree 0 (lead ou docs)
+        // Aqui usamos 'docs' como base principal para ver o pior cenário documental, ou 'lead'
+        const inicioCPM = "docs"; 
+        const resultado = meuGrafo.encontrarCaminhoCritico(inicioCPM);
+        const caminho = resultado.caminhoCritico;
+
+        log(`=== RELATÓRIO O(V+E) ===`, false, true);
+        log(`Gargalo Máximo: ${resultado.tempoTotal} horas`, true);
+        log(`Caminho Crítico: ${caminho.join(' → ')}`, false, true);
+
+        // Destacar nós
+        caminho.forEach(idNode => {
+            nodes.update({ 
+                id: idNode, 
+                borderWidth: 4, 
+                color: { border: '#ff0000', background: '#ffcccc' },
+                shadow: { enabled: true, color: 'rgba(255,0,0,0.6)', size: 15 }
+            });
+        });
+
+        // Destacar arestas
+        for (let i = 0; i < caminho.length - 1; i++) {
+            let edgeId = `${caminho[i]}-${caminho[i+1]}`;
+            // Como a biblioteca Vis.js precisa do ID exato, garantimos a busca correta:
+            let edgeData = edges.get(edgeId);
+            if(edgeData) {
+                edges.update({ 
+                    id: edgeId, width: 6, 
+                    color: { color: '#ff0000', highlight: '#ff0000' } 
+                });
+            }
+        }
+    };
+
+    function loopSimulacao() {
+        if (!isRunning) return; 
+
+        const chanceGargalo = parseInt(gargaloSlider.value) / 100;
+        const speedTimer = parseInt(speedSlider.value);
+
+        const randomDoc = docs[Math.floor(Math.random() * docs.length)];
+        if (randomDoc.status === "Pendente") randomDoc.status = "Em Andamento";
+        else if (randomDoc.status === "Em Andamento") randomDoc.status = "Concluído";
+        else randomDoc.status = "Pendente"; 
+
+        nodes.update({
+            id: randomDoc.id, label: `${randomDoc.nome}\n(${randomDoc.status})`,
+            color: getCorStatus(randomDoc.status)
+        });
+
+        const todasArestas = edges.get();
+        const randomEdge = todasArestas[Math.floor(Math.random() * todasArestas.length)];
+        
+        let novoPeso = Math.random() < chanceGargalo 
+            ? Math.floor(Math.random() * 100) + 70 
+            : Math.floor(Math.random() * 20) + 2;
+        
+        // Atualiza no Vis.js
+        edges.update({
+            id: randomEdge.id, label: `${novoPeso}h`,
+            width: novoPeso > 60 ? 5 : 2, 
+            color: novoPeso > 60 ? { color: '#ff4d4d' } : { color: '#848484' }
+        });
+
+        // Atualiza na Classe Grafo para o cálculo do Caminho Crítico refletir a mudança
+        const [origem, destino] = randomEdge.id.split('-');
+        meuGrafo.vertices.get(origem).adjacentes.set(meuGrafo.vertices.get(destino), novoPeso);
+
+        if (novoPeso > 60) log(`GARGALO CRÍTICO: Rota ${origem} -> ${destino} aumentou para ${novoPeso}h`, true);
+
+        setTimeout(loopSimulacao, speedTimer);
+    }
+
+    setTimeout(loopSimulacao, 1000);
+
+</script>
+<script>
+    // Aguarda um pequeno delay apenas para separar visualmente do console do Vis.js, se necessário
+setTimeout(() => {
+    console.log("%c========================================", "color: #4af626; font-weight: bold;");
+    console.log("%c INÍCIO DA EXECUÇÃO DAS ESTRUTURAS (AV2) ", "color: #4af626; font-weight: bold;");
+    console.log("%c========================================", "color: #4af626; font-weight: bold;");
+
+    // 1. TESTE DA PILHA (LIFO - Last In, First Out)
+    console.log("\n--- 1. PILHA ---");
+    const minhaPilha = new Pilha();
+    minhaPilha.empilhar("Processo A");
+    minhaPilha.empilhar("Processo B");
+    minhaPilha.empilhar("Processo C");
+    console.log("Pilha após empilhar 3 itens:", minhaPilha.itens);
+    console.log("Desempilhando o topo:", minhaPilha.desempilhar());
+    console.log("Pilha final:", minhaPilha.itens);
+
+    // 2. TESTE DA FILA (FIFO - First In, First Out)
+    console.log("\n--- 2. FILA ---");
+    const minhaFila = new Fila();
+    minhaFila.enfileirar("Cliente 1");
+    minhaFila.enfileirar("Cliente 2");
+    minhaFila.enfileirar("Cliente 3");
+    console.log("Fila após enfileirar 3 itens:", minhaFila.itens);
+    console.log("Desenfileirando o primeiro:", minhaFila.desenfileirar());
+    console.log("Fila final:", minhaFila.itens);
+
+    // 3. TESTE: LISTA SEQUENCIAL (Com Bubble Sort)
+    // OBS: Certifique-se de ter copiado a classe ListaSequencial do nosso papo anterior para o estruturas.js
+    if (typeof ListaSequencial !== 'undefined') {
+        console.log("\n--- 3. LISTA SEQUENCIAL E ORDENAÇÃO BOLHA ---");
+        const listaSeq = new ListaSequencial();
+        listaSeq.inserir(45);
+        listaSeq.inserir(12);
+        listaSeq.inserir(89);
+        listaSeq.inserir(5);
+        console.log("Lista Sequencial Original:", [...listaSeq.elementos]);
+        listaSeq.ordenacaoBolha();
+        console.log("Lista Sequencial Ordenada (Bolha):", listaSeq.elementos);
+    }
+
+    // 4. TESTE: LISTA SIMPLESMENTE ENCADEADA (Com Insertion Sort)
+    console.log("\n--- 4. LISTA SIMPLESMENTE ENCADEADA E ORDENAÇÃO POR INSERÇÃO ---");
+    const listaSimples = new ListaSimplesmenteEncadeada();
+    listaSimples.inserir(30);
+    listaSimples.inserir(10);
+    listaSimples.inserir(50);
+    listaSimples.inserir(20);
+    console.log("Lista Simples Original (Abra o objeto para ver):", JSON.parse(JSON.stringify(listaSimples))); 
+    listaSimples.ordenacaoInsercao();
+    console.log("Lista Simples Ordenada (Inserção):", listaSimples);
+
+    // 5. TESTE: LISTA DUPLAMENTE ENCADEADA (Com Merge Sort)
+    console.log("\n--- 5. LISTA DUPLAMENTE ENCADEADA E ORDENAÇÃO POR INTERCALAÇÃO ---");
+    const listaDupla = new ListaDuplamenteEncadeada();
+    listaDupla.inserir(99);
+    listaDupla.inserir(22);
+    listaDupla.inserir(44);
+    listaDupla.inserir(11);
+    console.log("Lista Dupla Original (Abra o objeto para ver):", JSON.parse(JSON.stringify(listaDupla)));
+    listaDupla.ordenacaoIntercalacao();
+    console.log("Lista Dupla Ordenada (Intercalação):", listaDupla);
+
+    // 6. TESTE: ÁRVORE GENÉRICA
+    console.log("\n--- 6. ÁRVORE GENÉRICA ---");
+    const arvoreGen = new ArvoreGenerica("Diretoria");
+    const rh = new NoArvoreGenerica("RH");
+    const ti = new NoArvoreGenerica("TI");
+    arvoreGen.raiz.adicionarFilho(rh);
+    arvoreGen.raiz.adicionarFilho(ti);
+    ti.adicionarFilho(new NoArvoreGenerica("Suporte"));
+    ti.adicionarFilho(new NoArvoreGenerica("Desenvolvimento"));
+    console.log("Estrutura da Árvore Genérica:", arvoreGen);
+
+    // 7. TESTE: ÁRVORE BINÁRIA DE BUSCA
+    console.log("\n--- 7. ÁRVORE BINÁRIA DE BUSCA (BST) ---");
+    const bst = new ArvoreBinariaBusca();
+    bst.inserir(50);
+    bst.inserir(30);
+    bst.inserir(70);
+    bst.inserir(20);
+    bst.inserir(40);
+    bst.inserir(60);
+    bst.inserir(80);
+    console.log("Estrutura da Árvore Binária:", bst);
+    console.log("Imprimindo Árvore Em Ordem (In-Order):");
+    bst.imprimirEmOrdem(); // Os logs sairão um por um no console
+
+}, 2000); // Executa 2 segundos após o carregamento da página
+</script>
+</body>
+</html>
